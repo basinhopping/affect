@@ -122,8 +122,8 @@ class TestNames(unittest.TestCase):
 
         self.assertEqual(sorted(REPOS), sorted(PRETRAINED_MODELS))
         # Whisper and AST: 2026-10-29; w2v-BERT 2.0: 2026-11-02; Whisper Small: 2026-11-05; BUD-E-Whisper and Whisper
-        # medium: 2026-11-07
-        self.assertEqual(len(PRETRAINED_FEATURE_SETS), 3 * 13 + 3 * 25 + 33 + 13 + 25 + 13 + 13 + 25)
+        # medium: 2026-11-07; Whisper large-v3 with random weights: 2026-11-17
+        self.assertEqual(len(PRETRAINED_FEATURE_SETS), 3 * 13 + 3 * 25 + 33 + 13 + 25 + 13 + 13 + 25 + 33)
         self.assertEqual(len(set(PRETRAINED_FEATURE_SETS)), len(PRETRAINED_FEATURE_SETS))
         self.assertEqual(feature_sets("wavlm_base_plus")[0], "wavlm_base_plus_l0")
         self.assertEqual(feature_sets("hubert_base")[-1], "hubert_base_l12")
@@ -188,6 +188,34 @@ class TestExtract(unittest.TestCase):
                 extract("fake_pretrained", DATA, "hubert_base", repo.snapshot, "cpu", lambda m: None,
                         encoder=stand_in_encoder())
 
+    def test_random_weights_record(self):
+        """The random-weight control (added 2026-11-17, RULE_week34_R2.txt): extract() writes its layers like any
+        model's, and the record names the random weights the encoder was built with (its info's random_init: seed,
+        SHA-256, bytes), reading no checkpoint file; an encoder without them, or built with another seed, is refused."""
+        from affect.classical import functionals
+        from affect.classical.pretrained import RANDOM_SEEDS, extract
+
+        seed = RANDOM_SEEDS["whisper_large_v3_random"]
+        with TempRepo() as repo:
+            (repo.snapshot / "pytorch_model.bin").unlink()               # no checkpoint is read for random weights
+            encode, info = stand_in_encoder(layers=33, width=1280)
+            for bad in (info, {**info, "random_init": {"seed": seed + 1, "weights_sha256": "cd" * 32,
+                                                       "weights_bytes": 1}}):
+                with self.assertRaises(ValueError):
+                    extract("fake_pretrained", DATA, "whisper_large_v3_random", repo.snapshot, "cpu", lambda m: None,
+                            encoder=(encode, bad))
+            self.assertFalse((repo.root / "artifacts" / "features").exists(), "a refusal writes nothing")
+            info = {**info, "random_init": {"seed": seed, "weights_sha256": "cd" * 32, "weights_bytes": 99}}
+            written = extract("fake_pretrained", DATA, "whisper_large_v3_random", repo.snapshot, "cpu", lambda m: None,
+                              encoder=(encode, info))
+            self.assertEqual([p.name for p in written], [f"whisper_large_v3_random_l{k}" for k in range(33)])
+            ids = [u.utt_id for u in FakePretrainedDataset().utterances(None)]
+            values, _, record = functionals.load("fake_pretrained", "whisper_large_v3_random_l32", ids)
+            self.assertEqual(values.shape, (len(ids), 1280))
+            self.assertEqual((record["weights_file"], record["weights_bytes"], record["weights_sha256"]),
+                             (f"none: random initialization, seed {seed}", 99, "cd" * 32))
+            self.assertEqual(record["encoder"]["random_init"]["seed"], seed)
+
     def test_describe(self):
         from affect.classical.pretrained import describe
 
@@ -242,7 +270,7 @@ class TestPooling(unittest.TestCase):
         from affect.settings import validate
 
         self.assertEqual(feature_sets("hubert_base", "mean_sd")[3], "hubert_base_l3_msd")
-        self.assertEqual(len(PRETRAINED_MSD_SETS), 3 * 13 + 3 * 25 + 33 + 13 + 25 + 13 + 13 + 25)
+        self.assertEqual(len(PRETRAINED_MSD_SETS), 3 * 13 + 3 * 25 + 33 + 13 + 25 + 13 + 13 + 25 + 33)
         self.assertIn("wavlm_large_lavg", PRETRAINED_AVERAGE_SETS)
         for name in ("wavlm_large_l24_msd", "wav2vec2_base_lavg"):
             validate(FunctionalSettings, {"feature_set": name, "normalization": "speaker"}, "functionals")

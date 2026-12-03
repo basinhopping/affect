@@ -23,6 +23,9 @@ configuration's settings or hash change.
 warm_start emofilm_whole was added on 2026-11-15 (RULE_week33_addendum10.txt): EmoFilm's film IDs spell 13 films two to
 four ways, so the warm start's folds of film IDs can put one film on both sides; emofilm_whole deals whole films. A new
 value of an existing field, so no field is added and no configuration's settings or hash change.
+save_weights was added on 2026-11-17 (week 34's R5: the paper's models with their weights kept, and the weights for
+Chanel's package); settings without it mean none, what the loop did before, with the same hashes. It changes nothing in
+training: the weights are copied after the test predictions and before any external test or warm start.
 """
 import dataclasses
 from typing import Literal
@@ -143,6 +146,11 @@ class TrainSettings:
     warm_start_folds: int | None   # film folds, at least 3; None with none
     warm_start_epochs: int | None  # epochs on the other folds' clips, at least 1; None with none
     warm_start_lr: float | None    # the constant learning rate of the warm start, above 0; None with none
+    save_weights: Literal["none", "final"]
+    # final (added 2026-11-17, week 34's R5): the run folder also holds weights.pt, the weights that made its
+    # validation and test predictions (the model, its gender or valence head when it has one, and the normalizer's
+    # statistics), and weights.json with the file's SHA-256 (affect.train.loop.saved_weights); affect.runs.weights
+    # checks them against the run's predictions. none: nothing saved, as before
 
     ADDED_FIELDS = (("2026-09-26", {"aux_gender": "none", "aux_gender_weight": 0.0, "eval_segment_s": None,
                                     "eval_segment_hop_s": None}),
@@ -152,7 +160,8 @@ class TrainSettings:
                     ("2026-10-20", {"external_test": "none"}),
                     ("2026-10-24", {"aux_va": "none", "aux_va_weight": 0.0, "aux_va_loss": "none"}),
                     ("2026-10-29", {"refit": "none", "refit_epochs": None, "warm_start": "none",
-                                    "warm_start_folds": None, "warm_start_epochs": None, "warm_start_lr": None}))
+                                    "warm_start_folds": None, "warm_start_epochs": None, "warm_start_lr": None}),
+                    ("2026-11-17", {"save_weights": "none"}))
 
 
 def check(settings: TrainSettings) -> None:

@@ -163,6 +163,45 @@ class TestStore(unittest.TestCase):
                 extract_frames("emofilm", {"label_set": "three_no_neutral", "subset": "all"}, "ast_audioset", (3,),
                                repo.snapshot, "cpu", lambda m: None, encoder=whisper_encoder((3,)))
 
+    def test_random_weight_store(self):
+        """Whisper large-v3 with random weights (added 2026-11-17, RULE_week34_R2.txt): its frames are written and read
+        as whisper_large_v3's are, and the record holds the random weights the encoder was built with (seed and
+        SHA-256 from its info), not a checkpoint file; an encoder without them, or with another seed, is refused before
+        anything is written."""
+        from affect.classical.pretrained import RANDOM_SEEDS, extract_frames
+        from affect.features import frames
+        from affect.features.frames import FramesSettings
+
+        def random_encoder(layers, seed=RANDOM_SEEDS["whisper_large_v3_random"], init=True):
+            def encode(samples):
+                n = max(1, -(-samples.shape[0] // 320))
+                return [(float(samples[0]) / 32768.0 - k + np.zeros((n, 1280))).astype(np.float16) for k in layers]
+            info = {"feature_extractor": {"sampling_rate": 16000}, "layers": 33, "hidden_size": 1280}
+            if init:
+                info["random_init"] = {"seed": seed, "weights_sha256": "ab" * 32, "weights_bytes": 4321}
+            return encode, info
+
+        data = {"label_set": "three_no_neutral", "subset": "all"}
+        with TempRepo() as repo:
+            for bad in (random_encoder((16,), init=False), random_encoder((16,), seed=7)):
+                with self.assertRaises(ValueError):
+                    extract_frames("emofilm", data, "whisper_large_v3_random", (16,), repo.snapshot, "cpu",
+                                   lambda m: None, encoder=bad)
+            self.assertFalse((paths.repo_root() / "artifacts" / "features" / "emofilm" /
+                              "whisper_large_v3_random_l16_frames").exists(), "a refusal writes nothing")
+            written = extract_frames("emofilm", data, "whisper_large_v3_random", (16,), repo.snapshot, "cpu",
+                                     lambda m: None, encoder=random_encoder((16,)))
+            self.assertEqual([Path(w).name for w in written], ["whisper_large_v3_random_l16_frames"])
+            record = json.loads((Path(written[0]) / "record.json").read_text())
+            self.assertEqual((record["model"], record["layer"], record["width"], record["frame_rate"]),
+                             ("whisper_large_v3_random", 16, 1280, 50))
+            self.assertEqual((record["weights_file"], record["weights_bytes"], record["weights_sha256"]),
+                             (f"none: random initialization, seed {RANDOM_SEEDS['whisper_large_v3_random']}", 4321,
+                              "ab" * 32))
+            self.assertEqual(record["repo"], "openai/whisper-large-v3")
+            settings = FramesSettings(model="whisper_large_v3_random", layer=16, normalization="utterance")
+            self.assertEqual(frames.width(settings), 1280)
+
     def test_ast_and_w2v_bert_stores(self):
         """AST's frames (added 2026-11-02): width 768, 10 frames a second, written and read like the others; an encoder
         that says another frame rate is refused. w2v-BERT 2.0's: width 1024, 50 a second."""

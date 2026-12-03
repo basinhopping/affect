@@ -63,6 +63,14 @@ class OutputFolder:
             handle.write(text)
         return target
 
+    def write_bytes(self, name: str, data: bytes) -> Path:
+        """A binary file (added 2026-11-17: a run's weights.pt), written once like the others."""
+        target = self.path(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "xb") as handle:
+            handle.write(data)
+        return target
+
     def complete(self) -> Path:
         if not self.open:
             raise RuntimeError("folder is not open")

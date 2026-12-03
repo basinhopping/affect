@@ -245,6 +245,15 @@ how many of those are the base's, and how many are identical to a copy made by o
 DIFFERENT, and so saved, as soon as one new run exists: the report to check is the one made after all
 of its runs finished (the check fails on any other).
 
+From 2026-11-17 a run whose settings say `train.save_weights` `final` (a field added with its earlier value `none`,
+so every configuration without it keeps its hash) also holds `weights.pt`, the weights behind its validation and
+test predictions (taken before any external test or warm start), and `weights.json` with the file's SHA-256.
+`bash ~/affect/scripts/affect.sh check-weights --run artifacts/runs/<sweep>/<run> --device cuda --tolerance 0.001`
+rebuilds the run's model as training built it, loads the saved weights, predicts its validation and test utterances
+again and compares them with the run's own files (exit 0 when every predicted class is the same and no probability
+differs by more than the tolerance; whether the text is identical is reported too); the report goes to
+`artifacts/checks/check_weights_<run>_<utc>/`, never into the run folder.
+
 `select` records the chosen configuration in `artifacts/selections/<name>/` and refuses unless a
 finished `analyze` report of the sweep exists; a selection is never overwritten. `test-report`
 then reads the test files of that configuration's runs only (test UA, WA, macro-F1 with t
@@ -368,7 +377,11 @@ reads the 80-band mel filterbank its feature extractor makes, the whole utteranc
 attention mask marks real are kept. From 2026-11-05, `whisper_small` (openai/whisper-small's encoder, 13 hidden states
 of 768, 80 mel bands) is read exactly as large-v3 is, and from 2026-11-07 `bud_e_whisper` (laion/BUD-E-Whisper, Whisper
 Small fine-tuned to caption emotional speech, the same shape) and `whisper_medium` (openai/whisper-medium, 25 hidden
-states of 1024) too. `extract-frames` writes every frame of chosen layers for the heads
+states of 1024) too. From 2026-11-17, `whisper_large_v3_random` is the random-weight control: Whisper large-v3 built
+from its own snapshot's configuration with the weights the library draws for a new model under a fixed seed
+(`affect.classical.pretrained.RANDOM_SEEDS`), never trained and never reading the checkpoint; everything else is
+whisper_large_v3's, and its records hold the random weights' SHA-256 where a checkpoint's file hash stands for the
+others. `extract-frames` writes every frame of chosen layers for the heads
 (`affect.features.frames`): the waveform encoders' and Whisper's frames at 50 a second, w2v-BERT 2.0's at 50, and AST's
 at 10 (each time column's patch tokens averaged over the frequency rows); an utterance's frames average to its probe
 vector of the same layer. transformers and huggingface_hub live in their own folder, `~/venvs/affect_pretrained`

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The pretrained models' night (added 2026-10-19; the spectrogram encoders whisper_large_v3 and ast_audioset added
-# 2026-10-29, w2v_bert_2 2026-11-02, whisper_small 2026-11-05, bud_e_whisper and whisper_medium 2026-11-07): extract
+# 2026-10-29, w2v_bert_2 2026-11-02, whisper_small 2026-11-05, bud_e_whisper and whisper_medium 2026-11-07, and
+# whisper_large_v3_random, Whisper large-v3 with random weights from its own snapshot's configuration, 2026-11-17): extract
 # every listed model's layers on one GPU, one model after the other, then run the listed classical sweeps at once, one
 # process each (each runs its jobs one after another; the SVM uses one CPU thread), and wait for all of them. Run on
 # the node in its own tmux session, from the tree that holds the code (here ~/affect_next while GPU workers run from
@@ -36,10 +37,10 @@ declare -A REPO=([wavlm_base_plus]=microsoft--wavlm-base-plus [hubert_base]=face
                  [whisper_large_v3]=openai--whisper-large-v3
                  [ast_audioset]=MIT--ast-finetuned-audioset-10-10-0.4593 [w2v_bert_2]=facebook--w2v-bert-2.0
                  [whisper_small]=openai--whisper-small [bud_e_whisper]=laion--BUD-E-Whisper
-                 [whisper_medium]=openai--whisper-medium)
+                 [whisper_medium]=openai--whisper-medium [whisper_large_v3_random]=openai--whisper-large-v3)
 declare -A LAST=([wavlm_base_plus]=12 [hubert_base]=12 [wav2vec2_base]=12 [wavlm_large]=24 [hubert_large]=24
                  [wav2vec2_large]=24 [whisper_large_v3]=32 [ast_audioset]=12 [w2v_bert_2]=24 [whisper_small]=12
-                 [bud_e_whisper]=12 [whisper_medium]=24)
+                 [bud_e_whisper]=12 [whisper_medium]=24 [whisper_large_v3_random]=32)
 for m in "${MODELS[@]}"; do
     [ -n "${REPO[$m]:-}" ] || { say "unknown model $m: stop"; exit 1; }
     if [ -f "artifacts/features/iemocap/${m}_l${LAST[$m]}/record.json" ]; then

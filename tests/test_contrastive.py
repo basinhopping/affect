@@ -100,7 +100,8 @@ class TestSettings(unittest.TestCase):
         late = json.loads(json.dumps(new))
         # the form of 2026-10-03 to 10-14 (external_test: 10-20; the valence and activation fields: 10-24; the refit
         # fields: 10-29)
-        for field in list(SUPCON) + ["external_test", "aux_va", "aux_va_weight", "aux_va_loss", "refit", "refit_epochs"] + WARM:
+        for field in (list(SUPCON) + ["external_test", "aux_va", "aux_va_weight", "aux_va_loss", "refit", "refit_epochs"]
+                      + WARM + ["save_weights"]):                            # save_weights: 2026-11-17
             del late["train"][field]
         self.assertEqual(config_hash(validate_job(late)), config_hash(validate_job(new)))
         self.assertNotEqual(config_hash(validate_job(screen_settings(**SUPCON))), config_hash(validate_job(new)))

@@ -105,7 +105,8 @@ class TestSettings(unittest.TestCase):
 
         new = four_class_settings()
         before = json.loads(json.dumps(new))
-        for field in ("refit", "refit_epochs", "warm_start", "warm_start_folds", "warm_start_epochs", "warm_start_lr"):
+        for field in ("refit", "refit_epochs", "warm_start", "warm_start_folds", "warm_start_epochs", "warm_start_lr",
+                      "save_weights"):                                       # save_weights: 2026-11-17
             del before["train"][field]
         self.assertEqual(config_hash(validate_job(before)), config_hash(validate_job(new)))
         self.assertEqual(plain(validate_job(before)), new)

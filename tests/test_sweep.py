@@ -85,8 +85,12 @@ class TestExpand(unittest.TestCase):
                          ("none", 0.0, "none"))
         self.assertEqual((new["train"]["refit"], new["train"]["refit_epochs"]), ("none", None))
         self.assertEqual(new["train"]["warm_start"], "none")
-        # the form of 2026-10-24 to 10-28: every field but the refit and warm-start ones (added 2026-10-29)
-        before_refit = json.loads(json.dumps(new))
+        self.assertEqual(new["train"]["save_weights"], "none")
+        # the form of 2026-10-29 to 11-16: every field but save_weights (added 2026-11-17)
+        before_save = json.loads(json.dumps(new))
+        del before_save["train"]["save_weights"]
+        # the form of 2026-10-24 to 10-28: also without the refit and warm-start ones (added 2026-10-29)
+        before_refit = json.loads(json.dumps(before_save))
         for field in ("refit", "refit_epochs", "warm_start", "warm_start_folds", "warm_start_epochs", "warm_start_lr"):
             del before_refit["train"][field]
         # the form of 2026-10-20 to 10-23: also without the valence and activation ones (added 2026-10-24)
@@ -111,7 +115,8 @@ class TestExpand(unittest.TestCase):
             for field in fields:
                 del old[section][field]
         for name, form in (("old", old), ("middle", middle), ("late", late), ("recent", recent),
-                           ("newest_before", newest_before), ("before_refit", before_refit), ("new", new)):
+                           ("newest_before", newest_before), ("before_refit", before_refit),
+                           ("before_save", before_save), ("new", new)):
             self.assertEqual(config_hash(validate_job(form)), jobs[0]["config_hash"], name)
             self.assertEqual(plain(validate_job(form)), new, name)
         changed = json.loads(json.dumps(new))
@@ -130,6 +135,9 @@ class TestExpand(unittest.TestCase):
         rated = json.loads(json.dumps(new))
         rated["train"].update({"aux_va": "multitask", "aux_va_weight": 0.3, "aux_va_loss": "ccc"})
         self.assertNotEqual(config_hash(validate_job(rated)), jobs[0]["config_hash"])
+        saving = json.loads(json.dumps(new))
+        saving["train"]["save_weights"] = "final"
+        self.assertNotEqual(config_hash(validate_job(saving)), jobs[0]["config_hash"])
         third = json.loads(json.dumps(new))
         del third["train"]["aux_va_loss"]            # neither the current form nor an older one
         with self.assertRaises(ValueError):

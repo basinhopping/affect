@@ -38,6 +38,9 @@
                   penalty and layer chosen on validation by CCC, then test (classical environment; added 2026-10-21)
     emofilm-finetune  a classical record's SVMs fitted again with EmoFilm's clips of the other film folds added,
                   and an SVM on EmoFilm alone, each scoring held-out films, beside the cold models (added 2026-10-21)
+    check-weights  a run's saved weights (train.save_weights final) loaded into its model and its validation and
+                  test utterances predicted again, against its own predictions files (affect.runs.weights; added
+                  2026-11-17); the report goes to artifacts/checks/; exits 0 when they agree, 1 when they do not
 
 Every argument is required: nothing here has a default. Commands that copy data take
 --max-seconds, stop cleanly when it is spent, and continue where they stopped when run again.
@@ -256,6 +259,22 @@ def cmd_compare_runs(args) -> int:
     return 0 if report["verdict"] == "SAME" else 1
 
 
+def cmd_check_weights(args) -> int:
+    import torch
+
+    from affect.runs.weights import check
+
+    if args.device not in ("cuda", "cpu"):
+        raise SystemExit(f"--device cuda or cpu, not {args.device!r}")
+    if not 0 <= args.tolerance < 1:
+        raise SystemExit(f"--tolerance must be from 0 to below 1, not {args.tolerance}")
+    report = check(Path(args.run), torch.device("cuda", 0) if args.device == "cuda" else torch.device("cpu"),
+                   args.tolerance, lambda m: print(m, flush=True))
+    name = "check_weights_" + report["run_id"]
+    print(f"saved {_save_check(name, report)}")
+    return 0 if report["ok"] else 1
+
+
 def cmd_requeue_running(args) -> int:
     from affect.sweep.queue import Queue
 
@@ -452,6 +471,13 @@ def main(argv=None) -> int:
     p.add_argument("--differences-shown", type=int, required=True,
                    help="metric differences listed per differing copy, for example 3")
     p.set_defaults(func=cmd_compare_runs)
+
+    p = sub.add_parser("check-weights", help="a run's saved weights against its own predictions (added 2026-11-17)")
+    p.add_argument("--run", required=True, help="the run folder, artifacts/runs/<sweep_id>/<run_id>")
+    p.add_argument("--device", required=True, help="cuda (the GPU the run trained on) or cpu")
+    p.add_argument("--tolerance", required=True, type=float,
+                   help="the largest difference allowed between a recorded and a remade probability, for example 0.001")
+    p.set_defaults(func=cmd_check_weights)
 
     p = sub.add_parser("requeue-running", help="put jobs left running back in the queue")
     p.add_argument("--all-workers-stopped", action="store_true")

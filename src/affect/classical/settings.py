@@ -17,7 +17,12 @@ from typing import Literal
 PRETRAINED_MODELS = {"wavlm_base_plus": (13, 768), "hubert_base": (13, 768), "wav2vec2_base": (13, 768),
                      "wavlm_large": (25, 1024), "hubert_large": (25, 1024), "wav2vec2_large": (25, 1024),
                      "whisper_large_v3": (33, 1280), "ast_audioset": (13, 768), "w2v_bert_2": (25, 1024),
-                     "whisper_small": (13, 768), "bud_e_whisper": (13, 768), "whisper_medium": (25, 1024)}
+                     "whisper_small": (13, 768), "bud_e_whisper": (13, 768), "whisper_medium": (25, 1024),
+                     "whisper_large_v3_random": (33, 1280)}
+# Added 2026-11-17 (RULE_week34_R2.txt, the random-weight control): whisper_large_v3_random is Whisper large-v3's
+# encoder built from its own configuration with weights the library draws at random under a fixed seed
+# (affect.classical.pretrained.RANDOM_SEEDS), never trained; the same input, layers and width as whisper_large_v3, so
+# beside it it shows what the pretrained weights give that the architecture alone does not.
 # Added 2026-10-29 (workstream C, Dr. Luitel 2026-10-21: "pretrained spectrogram classifier or pretrained model on
 # spectrograms"): encoders whose input is a log-mel spectrogram made by their own feature extractor, not the waveform.
 # Whisper large-v3's encoder (32 layers of 1280 and its input embedding; trained on transcribed speech, so a labeled
@@ -32,7 +37,8 @@ PRETRAINED_MODELS = {"wavlm_base_plus": (13, 768), "hubert_base": (13, 768), "wa
 # 2026-11-07 (RULE_week32_addendum9.txt part N) two more of the family: BUD-E-Whisper (laion/BUD-E-Whisper, Whisper
 # Small fine-tuned to caption emotional speech: Whisper Small's shape, 12 layers of 768) and Whisper medium
 # (openai/whisper-medium: 24 layers of 1024 and its input embedding), both read as Whisper Small is.
-SPECTROGRAM_MODELS = ("whisper_large_v3", "ast_audioset", "w2v_bert_2", "whisper_small", "bud_e_whisper", "whisper_medium")
+SPECTROGRAM_MODELS = ("whisper_large_v3", "ast_audioset", "w2v_bert_2", "whisper_small", "bud_e_whisper", "whisper_medium",
+                      "whisper_large_v3_random")
 PRETRAINED_FEATURE_SETS = tuple(f"{m}_l{k}" for m, (n, _) in PRETRAINED_MODELS.items() for k in range(n))
 # Added 2026-10-20 (the survey's cheapest next steps): "<model>_l<k>_msd", each layer's mean and SD over its frames,
 # side by side (twice the width), and "<model>_lavg", the mean of every layer's mean vector (affect.classical.pretrained).

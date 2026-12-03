@@ -443,7 +443,11 @@ class TestFilms(unittest.TestCase):
             import hashlib
             expected = json.loads(plan.read_text())["node_writes"]
             for tag, _ in W.NETWORK_FILMS:
-                text = W.written(f"film32_{tag}_so4").read_text()
+                # since 2026-11-17 the full form of the settings also holds train.save_weights, none here, which
+                # changes no hash; the node wrote the form of week 32, so the text is compared without it
+                sweep = json.loads(W.written(f"film32_{tag}_so4").read_text())
+                self.assertEqual(sweep["base"]["train"].pop("save_weights"), "none")
+                text = json.dumps(sweep, indent=1) + "\n"
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), expected[f"film32_{tag}_so4"]["sha256"])
 
 

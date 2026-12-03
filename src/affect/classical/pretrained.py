@@ -94,7 +94,21 @@ Each utterance is the same int16 samples the neural models read (affect.train.da
 passed alone (no padding) through the model's own feature extractor (its preprocessor_config.json: 16 kHz, and the
 per-utterance normalisation the model was trained with) and the encoder in eval mode, float32, without gradients.
 torch and transformers are imported only in load_encoder and download, so the rest of the project runs without them.
+
+The random-weight control (added 2026-11-17, RULE_week34_R2.txt): whisper_large_v3_random is Whisper large-v3 built
+from the configuration in its snapshot (config.json, preprocessor_config.json) with the weights the library itself
+draws for a new model (transformers' own initialization for Whisper; the tests check that a linear layer's weights
+have SD init_std and its biases are zero), under torch's generator seeded with RANDOM_SEEDS[model] and put back
+afterwards; the checkpoint's weights are never read. Everything else is whisper_large_v3's: the feature extractor and its log-mel
+spectrogram, the windows and pieces, the frames kept, float32. load_model builds it; its weights' SHA-256
+(state_sha256: every tensor of the state dict as float32 bytes, by name) stands in the records where a checkpoint's
+file hash stands for the pretrained models, so two builds can be compared, and RANDOM_SEEDS gives the same weights
+every time. Since 2026-11-18 it is built in float32 whatever dtype the configuration names: whisper-large-v3's names
+float16, and built so, the library drew the weights in float16 and computed Whisper's fixed sinusoidal position table
+(never trained) in float16, up to 0.81 away from the checkpoint's (check_random_build.py on the node). load_model
+refuses a build that is not float32 or whose position table is not Whisper's (whisper_sinusoids).
 """
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -116,7 +130,11 @@ REPOS = {"wavlm_base_plus": "microsoft/wavlm-base-plus", "hubert_base": "faceboo
          "hubert_large": "facebook/hubert-large-ll60k", "wav2vec2_large": "facebook/wav2vec2-large-lv60",
          "whisper_large_v3": "openai/whisper-large-v3", "ast_audioset": "MIT/ast-finetuned-audioset-10-10-0.4593",
          "w2v_bert_2": "facebook/w2v-bert-2.0", "whisper_small": "openai/whisper-small",
-         "bud_e_whisper": "laion/BUD-E-Whisper", "whisper_medium": "openai/whisper-medium"}
+         "bud_e_whisper": "laion/BUD-E-Whisper", "whisper_medium": "openai/whisper-medium",
+         "whisper_large_v3_random": "openai/whisper-large-v3"}
+# the random-weight models (added 2026-11-17, RULE_week34_R2.txt): model -> the seed of torch's generator while the
+# library draws its weights (load_model); their snapshot is the pretrained model's, whose configuration alone is read
+RANDOM_SEEDS = {"whisper_large_v3_random": 20261117}
 # the config's model_type of each spectrogram encoder that reads a fixed window (added 2026-10-29); load_encoder reads it
 # from the snapshot. w2v-BERT 2.0 ("wav2vec2-bert", added 2026-11-02) reads the whole utterance and goes the general way,
 # with its input_features (_model_inputs)
@@ -126,7 +144,7 @@ FILTERBANK_TYPES = ("wav2vec2-bert",)       # reads input_features made from a m
 # the Large waveform encoders, so a snapshot of the wrong model would pass every other check
 SNAPSHOT_TYPES = {"whisper_large_v3": "whisper", "ast_audioset": "audio-spectrogram-transformer",
                   "w2v_bert_2": "wav2vec2-bert", "whisper_small": "whisper", "bud_e_whisper": "whisper",
-                  "whisper_medium": "whisper"}
+                  "whisper_medium": "whisper", "whisper_large_v3_random": "whisper"}
 
 
 def check_snapshot(model: str, snapshot: Path) -> None:
@@ -153,6 +171,105 @@ def weights_of(snapshot: Path) -> Path:
     if not found:
         raise FileNotFoundError(f"no weights ({' or '.join(WEIGHT_FILES)}) in {snapshot}")
     return found[0]
+
+
+def weights_record(model: str, snapshot: Path, info: dict) -> tuple:
+    """(weights file, bytes, SHA-256) for a feature record (added 2026-11-17): the checkpoint's file for a pretrained
+    model, as before; for a model of RANDOM_SEEDS, its random weights as load_model recorded them (info["random_init"],
+    which must hold that model's seed; no file is read)."""
+    if model in RANDOM_SEEDS:
+        init = info.get("random_init") or {}
+        if init.get("seed") != RANDOM_SEEDS[model]:
+            raise ValueError(f"{model}: the encoder was not built with the random weights of seed {RANDOM_SEEDS[model]}")
+        return f"none: random initialization, seed {init['seed']}", init["weights_bytes"], init["weights_sha256"]
+    weights = weights_of(Path(snapshot))
+    n_bytes, sha = sha256_file(weights)
+    return weights.name, n_bytes, sha
+
+
+def state_sha256(model) -> tuple:
+    """(SHA-256, bytes) of a model's weights (added 2026-11-17): every tensor of its state dict, by name in sorted
+    order, its name and then its values as contiguous float32 bytes. Two models with the same weights give the same."""
+    import torch
+
+    digest, n_bytes = hashlib.sha256(), 0
+    for name, tensor in sorted(model.state_dict().items()):
+        data = tensor.detach().to("cpu", torch.float32).contiguous().numpy().tobytes()
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(data)
+        n_bytes += len(data)
+    return digest.hexdigest(), n_bytes
+
+
+def whisper_sinusoids(length: int, channels: int):
+    """Whisper's fixed position table (added 2026-11-18): float32 [length, channels], the sines and then the cosines of
+    each position times channels / 2 timescales from 1 down to 1/10,000, as OpenAI's whisper and the library compute it
+    in float32."""
+    import math
+
+    import torch
+
+    increment = math.log(10000) / (channels // 2 - 1)
+    timescales = torch.exp(-increment * torch.arange(channels // 2, dtype=torch.float32))
+    scaled = torch.arange(length, dtype=torch.float32)[:, None] * timescales[None, :]
+    return torch.cat([torch.sin(scaled), torch.cos(scaled)], dim=1)
+
+
+def load_model(snapshot: Path, model_name: str = None):
+    """(the model in float32, the dtype it was loaded in, its random_init record or None) (added 2026-11-17). A
+    pretrained model is read from its snapshot as before; a model of RANDOM_SEEDS is built from the snapshot's
+    configuration alone, its weights drawn by the library under torch's generator seeded with its seed (the generator's
+    state put back afterwards, so nothing after it changes), and recorded with its weights' SHA-256 (state_sha256)."""
+    import torch
+    from transformers import AutoConfig, AutoModel
+
+    if model_name not in RANDOM_SEEDS:
+        model = AutoModel.from_pretrained(str(snapshot), local_files_only=True)
+        loaded_dtype = str(next(model.parameters()).dtype)
+        return model.float(), loaded_dtype, None
+    seed = RANDOM_SEEDS[model_name]
+    config = AutoConfig.from_pretrained(str(snapshot), local_files_only=True)
+    named = getattr(config, "dtype", None) or getattr(config, "torch_dtype", None)
+    # built in float32 whatever dtype the configuration names (2026-11-18): the library builds a new model in that dtype
+    # and computes Whisper's position table in it; both names, since the library's versions read one or the other
+    for name in ("dtype", "torch_dtype"):
+        try:
+            setattr(config, name, torch.float32)
+        except AttributeError:
+            pass
+    state, default = torch.random.get_rng_state(), torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        torch.manual_seed(seed)
+        model = AutoModel.from_config(config)
+    finally:
+        torch.random.set_rng_state(state)
+        torch.set_default_dtype(default)
+    loaded_dtype = str(next(model.parameters()).dtype)
+    if any(p.dtype != torch.float32 for p in model.parameters()):
+        raise ValueError(f"{model_name}: the library built the model in {loaded_dtype}, not float32")
+    model = model.float()
+    positions = getattr(getattr(model, "encoder", None), "embed_positions", None)
+    gap = None
+    if positions is not None:
+        table = positions.weight.detach()
+        gap = float((table - whisper_sinusoids(*table.shape)).abs().max())
+        if gap > 1e-5:
+            raise ValueError(f"{model_name}: the encoder's fixed position table is {gap:.3g} away from Whisper's "
+                             f"sinusoids; it would differ from the pretrained encoder in more than its trained weights")
+    sha, n_bytes = state_sha256(model)
+    probe = dict(model.named_parameters()).get("encoder.layers.0.fc1.weight")
+    std = getattr(config, "init_std", None)
+    init = {"seed": seed, "built_from": "config.json of the snapshot; no checkpoint weights read",
+            "initializer": "the library's own for a new model (transformers' _init_weights)",
+            "init_std": float(std) if std is not None else None, "dtype_as_built": loaded_dtype,
+            "dtype_the_configuration_names": str(named) if named is not None else None,
+            "position_table_largest_difference_from_whisper_sinusoids": gap,
+            "weights_sha256": sha, "weights_bytes": n_bytes,
+            "encoder_layers_0_fc1_weight": ({"mean": float(probe.detach().double().mean()),
+                                             "sd": float(probe.detach().double().std())} if probe is not None
+                                            else None)}
+    return model, loaded_dtype, init
 
 
 def download(model: str, cache_dir: Path, log) -> Path:
@@ -275,13 +392,16 @@ def _general_info(extractor, model, device, loaded_dtype) -> dict:
     return info
 
 
-def load_encoder(snapshot: Path, device: str, pooling: str = "mean"):
+def load_encoder(snapshot: Path, device: str, pooling: str = "mean", model_name: str = None):
     """(encode, info): encode(int16 samples) -> float32 [layers, width], the mean of every hidden layer over time; with
     pooling mean_sd, [layers, 2 x width], each layer's mean and then its population SD over time. A spectrogram
     encoder's snapshot that reads a fixed window (its config's model_type in SPECTROGRAM_TYPES) goes to
-    load_spectrogram_encoder; w2v-BERT 2.0 (FILTERBANK_TYPES) is pooled over its real frames only."""
+    load_spectrogram_encoder; w2v-BERT 2.0 (FILTERBANK_TYPES) is pooled over its real frames only. model_name (added
+    2026-11-17) names a random-weight model of RANDOM_SEEDS, built by load_model; only a spectrogram encoder can be."""
     if model_type_of(snapshot) in SPECTROGRAM_TYPES:
-        return load_spectrogram_encoder(snapshot, device, pooling)
+        return load_spectrogram_encoder(snapshot, device, pooling, model_name)
+    if model_name in RANDOM_SEEDS:
+        raise ValueError(f"{model_name}: random weights are built for spectrogram encoders only")
     import torch
 
     if pooling not in POOLINGS:
@@ -381,23 +501,22 @@ def _ast_parts(extractor, model, device):
     return hidden, window, int(config.num_hidden_layers) + 1, int(config.hidden_size), details
 
 
-def load_spectrogram_encoder(snapshot: Path, device: str, pooling: str = "mean"):
+def load_spectrogram_encoder(snapshot: Path, device: str, pooling: str = "mean", model_name: str = None):
     """(encode, info) for Whisper's encoder or AST (added 2026-10-29): encode(int16 samples) -> float32 [layers,
     width], or [layers, 2 x width] with pooling mean_sd. The utterance is cut into pieces that fit the model's window
     (pieces()); each piece goes through the model's own feature extractor and the model alone; the outputs covering
-    the piece's own samples, of all pieces together, are pooled per layer (pool_layers)."""
+    the piece's own samples, of all pieces together, are pooled per layer (pool_layers). A model_name of RANDOM_SEEDS
+    (added 2026-11-17) gets its random weights from load_model, and info["random_init"] records them."""
     import torch
     import transformers
-    from transformers import AutoFeatureExtractor, AutoModel
+    from transformers import AutoFeatureExtractor
 
     if pooling not in POOLINGS:
         raise ValueError(f"unknown pooling {pooling!r}; known: {sorted(POOLINGS)}")
     extractor = AutoFeatureExtractor.from_pretrained(str(snapshot), local_files_only=True)
-    model = AutoModel.from_pretrained(str(snapshot), local_files_only=True)
     # transformers 5 loads a checkpoint in its own dtype, and whisper-large-v3's weights are float16: every weight is
     # cast to float32, so the encoder computes in float32 like the waveform encoders (their checkpoints are float32)
-    loaded_dtype = str(next(model.parameters()).dtype)
-    model = model.float()
+    model, loaded_dtype, random_init = load_model(snapshot, model_name)
     if any(p.dtype != torch.float32 for p in model.parameters()):
         raise ValueError("the encoder's weights are not all float32 after the cast")
     family = SPECTROGRAM_TYPES.get(model.config.model_type)
@@ -424,6 +543,9 @@ def load_spectrogram_encoder(snapshot: Path, device: str, pooling: str = "mean")
             "feature_extractor": {"sampling_rate": int(extractor.sampling_rate), **details},
             "transformers_version": transformers.__version__, "torch_version": torch.__version__,
             "device": str(device), "dtype": "float32", "checkpoint_dtype_as_loaded": loaded_dtype, "pooling": pooling}
+    if random_init is not None:
+        info["random_init"] = random_init
+        info["checkpoint_dtype_as_loaded"] = None
     return encode, info
 
 
@@ -445,11 +567,10 @@ def extract(dataset: str, data_settings: dict, model: str, snapshot: Path, devic
         raise ValueError(f"mixed sample rates {rates}")
     rate = rates.pop()
     root = paths.assembled_dir(dataset)
-    weights = weights_of(snapshot)
-    n_bytes, weights_sha = sha256_file(weights)
     if encoder is None:
         check_snapshot(model, snapshot)
-    encode, info = encoder if encoder is not None else load_encoder(snapshot, device, pooling)
+    encode, info = encoder if encoder is not None else load_encoder(snapshot, device, pooling, model)
+    weights_file, n_bytes, weights_sha = weights_record(model, snapshot, info)
     if info["feature_extractor"].get("sampling_rate") != rate:
         raise ValueError(f"{model} expects {info['feature_extractor'].get('sampling_rate')} Hz, the data is {rate} Hz")
     if info["layers"] != n_layers or info["hidden_size"] != layer_width:
@@ -481,7 +602,7 @@ def extract(dataset: str, data_settings: dict, model: str, snapshot: Path, devic
             folder.write_text("names.txt", "".join(f"{c}\n" for c in columns))
             record = {"dataset": dataset, "data_settings": data_settings, "feature_set": name, "model": model,
                       "repo": REPOS[model], "snapshot": str(snapshot), "commit": snapshot.name,
-                      "weights_file": weights.name, "weights_bytes": n_bytes, "weights_sha256": weights_sha,
+                      "weights_file": weights_file, "weights_bytes": n_bytes, "weights_sha256": weights_sha,
                       "layer": k, "layers": n_layers,
                       "pooling": ("mean over the layer's frames, whole utterance" if pooling == "mean" else
                                   "mean, then population SD, over the layer's frames, whole utterance, side by side"),
@@ -582,23 +703,23 @@ def load_ast_frame_encoder(snapshot: Path, device: str, layers: tuple):
     return encode, info
 
 
-def load_whisper_frame_encoder(snapshot: Path, device: str, layers: tuple):
+def load_whisper_frame_encoder(snapshot: Path, device: str, layers: tuple, model_name: str = None):
     """(encode, info) for Whisper's encoder (added 2026-11-01, the heads on a spectrogram encoder's frames): encode(int16
     samples) -> [float16 [frames, width] for each requested layer]. The utterance is cut into pieces that fit Whisper's
     30 s window (pieces()), each piece goes through Whisper's own feature extractor and the encoder alone, and the encoder
     frames that cover the piece's own samples (the first ceil(samples / 320) of each piece, as the probes' mean takes
     them, _whisper_parts) are kept, the pieces' frames one after another: 50 frames a second, the padding's outputs left
-    out. Their mean over the utterance is the probe's mean vector of the same layer (load_spectrogram_encoder)."""
+    out. Their mean over the utterance is the probe's mean vector of the same layer (load_spectrogram_encoder). A
+    model_name of RANDOM_SEEDS (added 2026-11-17) gets its random weights from load_model, recorded in info."""
     import torch
     import transformers
-    from transformers import AutoFeatureExtractor, AutoModel
+    from transformers import AutoFeatureExtractor
 
     extractor = AutoFeatureExtractor.from_pretrained(str(snapshot), local_files_only=True)
-    model = AutoModel.from_pretrained(str(snapshot), local_files_only=True)
+    # as load_spectrogram_encoder: whisper-large-v3's weights are float16, cast to float32 (load_model)
+    model, loaded_dtype, random_init = load_model(snapshot, model_name)
     if SPECTROGRAM_TYPES.get(model.config.model_type) != "whisper":
         raise ValueError(f"{snapshot}: model_type {model.config.model_type!r} is not Whisper")
-    loaded_dtype = str(next(model.parameters()).dtype)
-    model = model.float()                       # as load_spectrogram_encoder: whisper-large-v3's weights are float16
     if any(p.dtype != torch.float32 for p in model.parameters()):
         raise ValueError("the encoder's weights are not all float32 after the cast")
     hidden, window, n_layers, width, details = _whisper_parts(extractor, model, device)
@@ -625,6 +746,9 @@ def load_whisper_frame_encoder(snapshot: Path, device: str, layers: tuple):
             "device": str(device), "dtype": "float32, stored as float16", "checkpoint_dtype_as_loaded": loaded_dtype,
             "frames_of_layers": list(layers),
             "frames_kept": "the first ceil(samples / 320) encoder frames of each piece, the pieces one after another"}
+    if random_init is not None:
+        info["random_init"] = random_init
+        info["checkpoint_dtype_as_loaded"] = None
     return encode, info
 
 
@@ -655,14 +779,18 @@ def extract_frames(dataset: str, data_settings: dict, model: str, layers: tuple,
         raise ValueError(f"mixed sample rates {rates}")
     rate = rates.pop()
     root = paths.assembled_dir(dataset)
-    weights = weights_of(snapshot)
-    n_bytes, weights_sha = sha256_file(weights)
     if encoder is None:
         check_snapshot(model, snapshot)
         family = SPECTROGRAM_TYPES.get(model_type_of(snapshot))      # the snapshot's own config decides (2026-11-02)
-        loader = {"whisper": load_whisper_frame_encoder, "ast": load_ast_frame_encoder}.get(family, load_frame_encoder)
-        encoder = loader(snapshot, device, layers)
+        if family == "whisper":           # a random-weight Whisper is built by load_model (added 2026-11-17)
+            encoder = load_whisper_frame_encoder(snapshot, device, layers, model)
+        elif model in RANDOM_SEEDS:
+            raise ValueError(f"{model}: random weights are built for Whisper only")
+        else:
+            loader = {"ast": load_ast_frame_encoder}.get(family, load_frame_encoder)
+            encoder = loader(snapshot, device, layers)
     encode, info = encoder
+    weights_file, n_bytes, weights_sha = weights_record(model, snapshot, info)
     if info["feature_extractor"].get("sampling_rate") != rate:
         raise ValueError(f"{model} expects {info['feature_extractor'].get('sampling_rate')} Hz, the data is {rate} Hz")
     if info["layers"] != n_layers or info["hidden_size"] != width:
@@ -708,7 +836,7 @@ def extract_frames(dataset: str, data_settings: dict, model: str, layers: tuple,
             folder.write_text("utt_ids.txt", "".join(f"{u.utt_id}\n" for u in utterances))
             record = {"dataset": dataset, "data_settings": data_settings, "feature_set": name, "model": model,
                       "repo": REPOS[model], "snapshot": str(snapshot), "commit": snapshot.name,
-                      "weights_file": weights.name, "weights_bytes": n_bytes, "weights_sha256": weights_sha,
+                      "weights_file": weights_file, "weights_bytes": n_bytes, "weights_sha256": weights_sha,
                       "layer": k, "layers": n_layers, "width": width, "dtype": "float16",
                       "frame_rate": FRAME_RATES[model], "n_utterances": len(utterances),
                       "total_frames": int(values.shape[0]), "frames_min": int(counts.min()),

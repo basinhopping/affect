@@ -25,6 +25,7 @@ the vector then differs from the mean over every output); its frames (load_frame
 their mean is the probe's vector. AST's frames (load_ast_frame_encoder): one per time column of the probe's tokens,
 the mean of its frequency rows, piece after piece (count: the sum over pieces of ceil(Kaldi frames / 10)); their mean is
 the probe's vector; it refuses a Whisper snapshot and a layer out of range."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,7 +66,11 @@ class TestPieces(unittest.TestCase):
         from affect.settings import validate
 
         self.assertEqual(SPECTROGRAM_MODELS, ("whisper_large_v3", "ast_audioset", "w2v_bert_2", "whisper_small",
-                                              "bud_e_whisper", "whisper_medium"))
+                                              "bud_e_whisper", "whisper_medium", "whisper_large_v3_random"))
+        # the random-weight control (added 2026-11-17): large-v3's shape and snapshot, its own feature sets
+        self.assertEqual(PRETRAINED_MODELS["whisper_large_v3_random"], (33, 1280))
+        self.assertEqual(REPOS["whisper_large_v3_random"], "openai/whisper-large-v3")
+        self.assertEqual(feature_sets("whisper_large_v3_random")[-1], "whisper_large_v3_random_l32")
         self.assertEqual(PRETRAINED_MODELS["whisper_large_v3"], (33, 1280))
         self.assertEqual(PRETRAINED_MODELS["whisper_small"], (13, 768))          # added 2026-11-05
         self.assertEqual(REPOS["whisper_small"], "openai/whisper-small")
@@ -89,10 +94,11 @@ class TestPieces(unittest.TestCase):
         self.assertIn("ast_audioset_lavg", PRETRAINED_AVERAGE_SETS)
         for name in ("whisper_large_v3_l0", "whisper_large_v3_l32", "ast_audioset_l12", "ast_audioset_l7_msd",
                      "whisper_large_v3_lavg", "w2v_bert_2_l0", "w2v_bert_2_l24", "w2v_bert_2_lavg", "whisper_small_l0",
-                     "whisper_small_l12", "bud_e_whisper_l12", "whisper_medium_l24"):
+                     "whisper_small_l12", "bud_e_whisper_l12", "whisper_medium_l24", "whisper_large_v3_random_l0",
+                     "whisper_large_v3_random_l32", "whisper_large_v3_random_lavg"):
             validate(FunctionalSettings, {"feature_set": name, "normalization": "speaker"}, "functionals")
         for name in ("whisper_large_v3_l33", "ast_audioset_l13", "w2v_bert_2_l25", "whisper_small_l13",
-                     "bud_e_whisper_l13", "whisper_medium_l25"):
+                     "bud_e_whisper_l13", "whisper_medium_l25", "whisper_large_v3_random_l33"):
             with self.assertRaises(ValueError):
                 validate(FunctionalSettings, {"feature_set": name, "normalization": "speaker"}, "functionals")
         # every encoder gives frames: the six waveform encoders, Whisper's since 2026-11-01, AST's (10 a second) and
@@ -101,17 +107,18 @@ class TestPieces(unittest.TestCase):
 
         self.assertEqual(ENCODERS, ("wavlm_base_plus", "hubert_base", "wav2vec2_base", "wavlm_large", "hubert_large",
                                     "wav2vec2_large", "whisper_large_v3", "ast_audioset", "w2v_bert_2", "whisper_small",
-                                    "bud_e_whisper", "whisper_medium"))
+                                    "bud_e_whisper", "whisper_medium", "whisper_large_v3_random"))
         self.assertEqual({m: frame_features.FRAME_RATES[m] for m in ENCODERS},
                          {**{m: 50 for m in ENCODERS}, "ast_audioset": 10})
         for model, layer, width in (("whisper_large_v3", 31, 1280), ("ast_audioset", 8, 768), ("w2v_bert_2", 24, 1024),
-                                    ("whisper_small", 12, 768), ("bud_e_whisper", 12, 768), ("whisper_medium", 24, 1024)):
+                                    ("whisper_small", 12, 768), ("bud_e_whisper", 12, 768), ("whisper_medium", 24, 1024),
+                                    ("whisper_large_v3_random", 16, 1280)):
             s = validate(FramesSettings, {"model": model, "layer": layer, "normalization": "global"}, "features")
             frame_features.check(s)
             self.assertEqual(frame_features.width(s), width)
             self.assertEqual(frame_features.feature_set(s), f"{model}_l{layer}_frames")
         for model, layer in (("ast_audioset", 13), ("w2v_bert_2", 25), ("whisper_small", 13), ("bud_e_whisper", 13),
-                             ("whisper_medium", 25)):
+                             ("whisper_medium", 25), ("whisper_large_v3_random", 33)):
             s = validate(FramesSettings, {"model": model, "layer": layer, "normalization": "global"}, "features")
             with self.assertRaises(ValueError):
                 frame_features.check(s)
@@ -312,6 +319,104 @@ class TestTinyEncoders(unittest.TestCase):
                                                rtol=2e-3, atol=2e-3)
             with self.assertRaises(ValueError):
                 load_whisper_frame_encoder(folder, "cpu", (3,))
+
+    def test_random_weights(self):
+        """The random-weight control (added 2026-11-17, RULE_week34_R2.txt), on a tiny Whisper's snapshot: load_model
+        builds the model from the configuration alone, with the same weights every time (the seed of RANDOM_SEEDS),
+        not the checkpoint's; torch's generator is put back as it was; every weight is float32; the library's own
+        initializer drew them (weights of SD init_std, zero biases); and the probe's means and the frames of the same
+        random model agree, as they do for a pretrained one, while differing from the checkpoint's. Since 2026-11-18 the
+        snapshot's configuration names float16, as whisper-large-v3's does, and the model is still built in float32,
+        with Whisper's own position table (whisper_sinusoids)."""
+        import torch
+
+        from affect.classical.pretrained import (RANDOM_SEEDS, load_model, load_spectrogram_encoder,
+                                                 load_whisper_frame_encoder, state_sha256, whisper_sinusoids)
+
+        name = "whisper_large_v3_random"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            n_layers, width, window = _tiny_whisper(folder)
+            config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+            config["torch_dtype"] = "float16"             # as whisper-large-v3's configuration names it
+            (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            torch.manual_seed(5)
+            want = torch.rand(4)
+            torch.manual_seed(5)
+            a, _, init_a = load_model(folder, name)
+            self.assertTrue(torch.equal(torch.rand(4), want), "the generator's state is put back")
+            b, _, init_b = load_model(folder, name)
+            self.assertEqual(init_a["seed"], RANDOM_SEEDS[name])
+            self.assertEqual(init_a["dtype_as_built"], "torch.float32", "built in float32, not as the configuration names")
+            self.assertIn("16", str(init_a["dtype_the_configuration_names"]))
+            table = a.encoder.embed_positions.weight.detach()
+            self.assertLessEqual(float((table - whisper_sinusoids(*table.shape)).abs().max()), 1e-5)
+            self.assertLessEqual(init_a["position_table_largest_difference_from_whisper_sinusoids"], 1e-5)
+            self.assertEqual(init_a["weights_sha256"], init_b["weights_sha256"])
+            self.assertEqual(state_sha256(a), (init_a["weights_sha256"], init_a["weights_bytes"]))
+            self.assertEqual(state_sha256(b)[0], init_a["weights_sha256"])
+            pre, _, none = load_model(folder, None)
+            self.assertIsNone(none)
+            self.assertNotEqual(state_sha256(pre)[0], init_a["weights_sha256"], "not the checkpoint's weights")
+            self.assertTrue(all(t.dtype == torch.float32 for t in a.state_dict().values()))
+            state = a.state_dict()
+            w = state["encoder.layers.0.fc1.weight"].double()
+            self.assertAlmostEqual(float(w.std()), init_a["init_std"], delta=0.2 * init_a["init_std"])
+            self.assertAlmostEqual(float(w.mean()), 0.0, delta=0.2 * init_a["init_std"])
+            self.assertTrue(bool((state["encoder.layers.0.fc1.bias"] == 0).all()))
+            probe, info = load_spectrogram_encoder(folder, "cpu", "mean", name)
+            frames, finfo = load_whisper_frame_encoder(folder, "cpu", (2, 1), name)
+            pretrained, _ = load_spectrogram_encoder(folder, "cpu", "mean")
+            self.assertEqual(info["random_init"], init_a)
+            self.assertEqual(finfo["random_init"], init_a)
+            for i, n in enumerate((11200, 72000)):
+                samples = _samples(n, i)
+                means = probe(samples)
+                got = frames(samples)
+                for j, k in enumerate((2, 1)):
+                    np.testing.assert_allclose(got[j].astype(np.float64).mean(axis=0), means[k], rtol=2e-3, atol=2e-3)
+                self.assertGreater(np.abs(pretrained(samples) - means).max(), 1e-3)
+
+    def test_random_weights_built_in_float32_or_refused(self):
+        """load_model's random build (added 2026-11-18): built in float32 whatever torch's default dtype, which is put
+        back; refused when the library gives a model that is not float32, or whose fixed position table is not
+        Whisper's (built as its configuration names, whisper-large-v3's random build was float16 on the node, and its
+        table, computed in float16, was up to 0.81 away from the checkpoint's)."""
+        from unittest import mock
+
+        import torch
+        import transformers
+        from transformers import WhisperModel
+
+        from affect.classical.pretrained import load_model
+
+        name = "whisper_large_v3_random"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _tiny_whisper(folder)
+            default = torch.get_default_dtype()
+            try:
+                torch.set_default_dtype(torch.float64)
+                _, dtype, _ = load_model(folder, name)
+                self.assertEqual(torch.get_default_dtype(), torch.float64, "the default dtype is put back")
+            finally:
+                torch.set_default_dtype(default)
+            self.assertEqual(dtype, "torch.float32")
+            real = transformers.AutoModel.from_config
+
+            def half(config, **kwargs):
+                return WhisperModel(config).half()
+
+            def shifted(config, **kwargs):
+                model = real(config, **kwargs)
+                with torch.no_grad():
+                    model.encoder.embed_positions.weight.add_(0.01)
+                return model
+
+            for fake, words in ((half, "not float32"), (shifted, "position table")):
+                with mock.patch.object(transformers.AutoModel, "from_config", side_effect=fake):
+                    with self.assertRaisesRegex(ValueError, words):
+                        load_model(folder, name)
 
     def test_whisper_frames_refuses_ast(self):
         from affect.classical.pretrained import load_whisper_frame_encoder

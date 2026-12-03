@@ -37,7 +37,9 @@ def execute(spec: dict, device, log) -> dict:
         folder.write_json("spec.json", spec)
         files = train_job(spec, device, tee)
         for name, content in files.items():
-            if name.endswith(".json"):
+            if isinstance(content, (bytes, bytearray)):       # weights.pt (train.save_weights final, 2026-11-17)
+                folder.write_bytes(name, bytes(content))
+            elif name.endswith(".json"):
                 folder.write_json(name, content)
             else:
                 folder.write_text(name, content)

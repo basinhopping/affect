@@ -33,6 +33,7 @@ iemocap_warm_files). Jobs with external_test emofilm, or none, run exactly as be
 """
 import csv
 import dataclasses
+import hashlib
 import io
 import math
 import time
@@ -864,6 +865,39 @@ def gender_report(true_gender: np.ndarray, aux_probs: np.ndarray) -> dict:
     return out
 
 
+def saved_weights(model, aux_head, va_head, normalizer) -> tuple:
+    """(the bytes of weights.pt, the content of weights.json) for train.save_weights final (added 2026-11-17, week 34's
+    R5): the state dicts of the model and of its gender and valence heads when it has them, and the normalizer's mode
+    with its statistics (global and speaker normalization only; the others have none), copied to the CPU and written
+    with torch.save. weights.json holds the file's SHA-256 and size and every tensor's shape. train_job takes them right
+    after the test predictions and before any external test or warm start, so they are the weights behind
+    predictions_val.csv and predictions_test.csv; affect.runs.weights checks that they give those files again."""
+    import torch
+
+    def cpu(state):
+        return {k: v.detach().to("cpu").clone() for k, v in state.items()}
+
+    payload = {"model": cpu(model.state_dict())}
+    if aux_head is not None:
+        payload["aux_head"] = cpu(aux_head.state_dict())
+    if va_head is not None:
+        payload["va_head"] = cpu(va_head.state_dict())
+    norm = {"mode": normalizer.mode}
+    if normalizer.mean is not None:
+        norm.update(mean=normalizer.mean.detach().to("cpu").clone(), std=normalizer.std.detach().to("cpu").clone())
+    payload["normalizer"] = norm
+    buffer = io.BytesIO()
+    torch.save(payload, buffer)
+    blob = buffer.getvalue()
+    parts = {part: {k: (list(v.shape) if hasattr(v, "shape") else v) for k, v in state.items()}
+             for part, state in payload.items()}
+    meta = {"file": "weights.pt", "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
+            "torch": torch.__version__, "parts": parts,
+            "taken": "after the test predictions, before any external test or warm start: the weights behind "
+                     "predictions_val.csv and predictions_test.csv"}
+    return blob, meta
+
+
 def train_job(spec: dict, device, log) -> dict:
     """Run one job. Returns every file of the run folder's content, keyed by file name."""
     import torch
@@ -1096,6 +1130,8 @@ def train_job(spec: dict, device, log) -> dict:
         log(f"  spikes on validation: {rates}" + (f"; SILENT {spikes['silent_layers']}" if spikes["silent_layers"] else ""))
     test_pred = predict(model, features, normalizer, source, test_rows, ts.eval_batch_size, device,
                         ts.precision, segment, aux_head, va_head)
+    # the weights behind the two files above (added 2026-11-17), before an external test or warm start could touch them
+    weights = saved_weights(model, aux_head, va_head, normalizer) if ts.save_weights == "final" else None
     val_final = evaluate(prepared, val_rows, val_pred.probs)
     if refit:
         best_ua = val_final["ua"]           # of utterances the model trained on: recorded, not a validation result
@@ -1195,4 +1231,6 @@ def train_job(spec: dict, device, log) -> dict:
         efficiency[f"{external[0].dataset}_warm_seconds"] = round(warm_seconds, 3)
         files[f"metrics_{external[0].dataset}_warm.json"] = warm_metrics
         files[f"predictions_{external[0].dataset}_warm.csv"] = warm_csv
+    if weights is not None:
+        files["weights.pt"], files["weights.json"] = weights          # bytes, written as they are (sweep.worker)
     return files
