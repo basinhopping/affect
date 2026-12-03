@@ -25,7 +25,7 @@ and no result folder either (`artifacts/` stays out of git).
 ```
 affect/
   README.md  HANDOFF.md  VERIFICATION_LOG.md  findings.csv  requirements.in
-  docs/                protocol.md, models.md, recall.md (2026-11-09): the protocol, every reported model,
+  docs/                protocol.md, models.md, recall.md (2026-12-02): the protocol, every reported model,
                        and how any model is rebuilt from its record
   src/affect/          all code (the package)
     __init__.py        the node's CUDA MPS fix, applied on import
